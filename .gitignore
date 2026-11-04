@@ -25,3 +25,6 @@ Thumbs.db
 
 # Credentials & Secret Keys
 .env
+
+# Other files to ignore
+ml-project-checklist.md

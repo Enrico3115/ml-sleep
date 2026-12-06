@@ -1,37 +1,69 @@
-# Sleep Debt & Screen Time Regression
+# Sleep Debt & Screen Time: Fatigue Modeling
 
-Predicting next-day fatigue based on late-night phone habits.
+Exploratory data analysis and regression modeling for predicting next-day fatigue from sleep habits and late-night phone use.
 
 ## Dataset
-- **Target Variable:** `next_day_fatigue_score` (Regression)
-- **Source:** [Kaggle Dataset](https://www.kaggle.com/datasets/samartalwar/sleep-debt-and-screen-time-late-night-phone-habits)
 
-## Project Structure
+- **Target:** `next_day_fatigue_score` (regression)
+- **Source:** [Sleep Debt and Screen Time: Late Night Phone Habits](https://www.kaggle.com/datasets/samartalwar/sleep-debt-and-screen-time-late-night-phone-habits)
+- The notebook loads the dataset through the Kaggle API. The dataset is stored under `data/`, which is ignored by Git.
+
+## Project structure
+
 ```text
-├── data/                  # Raw dataset (ignored by git)
+├── data/                                  # Downloaded dataset (not versioned)
+├── models/                                # Generated model artifacts
 ├── notebooks/
-│   └── 01_eda_and_modeling.ipynb
+│   └── sleep_analysis_and_modeling.ipynb  # EDA and machine learning workflow
 ├── src/
-│   └── download_data.py   # Script to authenticate and fetch Kaggle data
-├── .env                   # Kaggle API token (create manually, ignored by git)
+│   ├── download_data.py                   # Kaggle download and data loading
+│   ├── eda.py                             # Reusable exploratory analysis helpers
+│   ├── modeling_utils.py                  # Preprocessing, screening, tuning, and modeling helpers
+│   └── __init__.py                        # Public package exports
+├── .env                                   # Kaggle credentials (local only)
 ├── .gitignore
 ├── README.md
-└── requirements.txt       # Requires: pandas, scikit-learn, kaggle, python-dotenv, ipykernel
+└── requirements.txt
 ```
 
-## Setup
-1. Clone the repository.
-2. Create and activate a virtual environment:
+## Notebook workflow
+
+The notebook `notebooks/sleep_analysis_and_modeling.ipynb` contains two main sections:
+
+1. **Exploratory Data Analysis:** loads and inspects the dataset, splits the data, and explores feature distributions and relationships.
+2. **Modeling:** reviews outliers, compares regression pipelines with cross-validation, evaluates feature variants, fine-tunes leading candidates with randomized search, evaluates the selected model on the held-out test set, and saves it as `models/best_fatigue_model.joblib`.
+
+Reusable modeling helpers are in `src/modeling_utils.py`. 
+
+## Setup and run
+
+1. Clone the repository and create a virtual environment:
+
    ```powershell
    python -m venv .venv
-   .venv\Scripts\activate
+   .venv\Scripts\Activate.ps1
    ```
-3. Install dependencies:
+
+2. Install the project dependencies:
+
    ```powershell
    pip install -r requirements.txt
    ```
-4. Set up Kaggle authentication by creating a `.env` file in the project root:
+
+3. Configure Kaggle credentials in a `.env` file at the project root:
+
    ```text
    KAGGLE_API_TOKEN=your_kaggle_token_here
    ```
-5. Download the dataset and start modeling by running `notebooks/01_eda_and_modeling.ipynb`, which automatically calls `src/download_data.py`.
+
+4. Start Jupyter and run the notebook from top to bottom:
+
+   ```powershell
+   jupyter lab
+   ```
+
+   Open `notebooks/sleep_analysis_and_modeling.ipynb`. The notebook locates the project root and calls the data loader in `src/download_data.py`.
+
+## Generated files and version control
+
+Downloaded data and serialized `.joblib` models are excluded from version control. Running the final notebook cells creates `models/best_fatigue_model.joblib` locally.

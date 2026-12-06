@@ -28,3 +28,6 @@ Thumbs.db
 
 # Other files to ignore
 ml-project-checklist.md
+
+# Generated model artifacts
+models/*.joblib

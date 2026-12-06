@@ -6,6 +6,7 @@ from collections.abc import Iterable, Sequence
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from scipy.stats import loguniform, randint, uniform
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.dummy import DummyRegressor
@@ -16,7 +17,7 @@ from sklearn.ensemble import (
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import ElasticNet, LinearRegression, Ridge
-from sklearn.model_selection import cross_validate
+from sklearn.model_selection import RandomizedSearchCV, cross_validate
 from sklearn.neighbors import KNeighborsRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import (
@@ -33,12 +34,14 @@ CHRONOTYPE_ORDER = ["Morning Lark", "Intermediate", "Night Owl"]
 SHIFT_WORKER_LABEL = "Healthcare / Shift Worker"
 
 def identity_target(target):
-    """Leave the training target unchanged."""
+    """Leave the target unchanged during model fitting."""
     return target
 
+
 def clip_target(prediction):
-    """Constrain predictions to the fatigue score's valid range."""
+    """Clip predictions to the valid fatigue score range."""
     return np.clip(prediction, TARGET_MIN, TARGET_MAX)
+
 
 def make_preprocessor(
     X: pd.DataFrame,
@@ -114,6 +117,7 @@ def make_preprocessor(
         raise ValueError("X must contain at least one usable feature.")
     return ColumnTransformer(transformers=transformers, remainder="drop")
 
+
 def make_model_catalog(random_state: int = 42) -> list[tuple]:
     """Return the baseline and candidate estimators used for quick screening."""
     return [
@@ -139,6 +143,7 @@ def make_model_catalog(random_state: int = 42) -> list[tuple]:
         ), "One-hot without scaling"),
     ]
 
+
 def make_preprocessor_catalog(X: pd.DataFrame) -> dict[str, ColumnTransformer]:
     """Return the preprocessing variants used in model screening."""
     return {
@@ -155,6 +160,81 @@ def make_preprocessor_catalog(X: pd.DataFrame) -> dict[str, ColumnTransformer]:
             X, chronotype_encoding="ordinal", scale_numeric=False
         ),
     }
+
+
+def make_fine_tuning_search(
+    X: pd.DataFrame,
+    *,
+    n_iter: int = 30,
+    cv: int = 5,
+    random_state: int = 42,
+    n_jobs: int = -1,
+) -> RandomizedSearchCV:
+    """Build a randomized search over the leading regression candidates."""
+    scaled_preprocessor = make_preprocessor(X)
+    unscaled_preprocessor = make_preprocessor(X, scale_numeric=False)
+
+    pipeline = Pipeline([
+        ("preprocessor", "passthrough"),
+        ("regressor", Ridge(random_state=random_state)),
+    ])
+    estimator = TransformedTargetRegressor(
+        regressor=pipeline,
+        func=identity_target,
+        inverse_func=clip_target,
+        check_inverse=False,
+    )
+
+    param_distributions = [
+        {
+            "regressor__preprocessor": [scaled_preprocessor],
+            "regressor__regressor": [LinearRegression()],
+            "regressor__regressor__fit_intercept": [True, False],
+            "regressor__regressor__positive": [True, False],
+        },
+        {
+            "regressor__preprocessor": [scaled_preprocessor],
+            "regressor__regressor": [Ridge(random_state=random_state)],
+            "regressor__regressor__alpha": loguniform(1e-3, 1e3),
+        },
+        {
+            "regressor__preprocessor": [unscaled_preprocessor],
+            "regressor__regressor": [
+                GradientBoostingRegressor(random_state=random_state)
+            ],
+            "regressor__regressor__n_estimators": randint(100, 500),
+            "regressor__regressor__learning_rate": loguniform(0.01, 0.3),
+            "regressor__regressor__max_depth": randint(3, 8),
+            "regressor__regressor__subsample": uniform(0.6, 0.4),
+            "regressor__regressor__min_samples_leaf": randint(1, 20),
+        },
+    ]
+
+    return RandomizedSearchCV(
+        estimator=estimator,
+        param_distributions=param_distributions,
+        n_iter=n_iter,
+        cv=cv,
+        scoring="neg_root_mean_squared_error",
+        n_jobs=n_jobs,
+        random_state=random_state,
+    )
+
+
+def summarize_fine_tuning_search(search: RandomizedSearchCV) -> pd.DataFrame:
+    """Return the best cross-validation RMSE found for each model family."""
+    results = pd.DataFrame(search.cv_results_)
+    results["model_name"] = results[
+        "param_regressor__regressor"
+    ].apply(lambda model: model.__class__.__name__)
+    results["rmse"] = -results["mean_test_score"]
+    return (
+        results.groupby("model_name")["rmse"]
+        .min()
+        .sort_values()
+        .reset_index()
+    )
+
 
 def build_pipeline(
     estimator,
@@ -176,6 +256,7 @@ def build_pipeline(
         check_inverse=False,
     )
 
+
 def summarize_cv_results(fold_results: pd.DataFrame) -> pd.DataFrame:
     """Aggregate fold-level RMSE and R² scores into a ranked table."""
     return (
@@ -193,6 +274,7 @@ def summarize_cv_results(fold_results: pd.DataFrame) -> pd.DataFrame:
         .sort_values("RMSE_mean")
         .reset_index(drop=True)
     )
+
 
 def run_model_screening(
     X: pd.DataFrame,
@@ -249,6 +331,7 @@ def run_model_screening(
 
     return pd.concat(result_frames, ignore_index=True)
 
+
 def inspect_iqr_outliers(
     X: pd.DataFrame, *, multiplier: float = 1.5
 ) -> tuple[pd.DataFrame, pd.Series]:
@@ -272,28 +355,6 @@ def inspect_iqr_outliers(
     }).sort_values("outlier_count", ascending=False)
     return summary, outlier_flags.sum(axis=1)
 
-def engineer_features(
-    X: pd.DataFrame,
-    *,
-    drop_columns: Sequence[str] = ("age", "gender"),
-    include_caffeine_flag: bool = True,
-    keep_caffeine_dose: bool = False,
-) -> pd.DataFrame:
-    """Create shift-worker and optional caffeine indicator features."""
-    engineered = X.drop(columns=list(drop_columns), errors="ignore").copy()
-    if "occupation_type" in engineered:
-        engineered["is_shift_worker"] = (
-            engineered["occupation_type"].eq(SHIFT_WORKER_LABEL).astype(int)
-        )
-        engineered = engineered.drop(columns="occupation_type")
-    if "caffeine_post_5pm_mg" in engineered:
-        if include_caffeine_flag:
-            engineered["caffeine_any"] = (
-                engineered["caffeine_post_5pm_mg"].gt(0).astype(int)
-            )
-        if not keep_caffeine_dose:
-            engineered = engineered.drop(columns="caffeine_post_5pm_mg")
-    return engineered
 
 def collect_oof_predictions(
     X: pd.DataFrame,
@@ -334,6 +395,7 @@ def collect_oof_predictions(
         frames.append(frame)
     return pd.concat(frames, ignore_index=True)
 
+
 def permutation_importance_by_fold(
     X: pd.DataFrame,
     y: pd.Series,
@@ -368,6 +430,7 @@ def permutation_importance_by_fold(
             X.columns, result.importances_mean, result.importances_std
         ))
     return pd.DataFrame(rows)
+
 
 def plot_oof_residuals(top_models, oof_predictions, ncols=2, row_height=5):
     n_models = len(top_models)
